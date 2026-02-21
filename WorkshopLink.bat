@@ -65,58 +65,93 @@ exit /b 0
 setlocal enabledelayedexpansion
 set "src=%~1"
 set "shortname=%~nx1"
-set "mapname="
-set "is_mod=0"
 
 echo Checking folder: !shortname!
 
-:: Detect mod or map
-set "is_mod=0"
-set "mapname="
+set "json=!src!\workshop.json"
+set "is_mod="
+set "target="
+set "link_target="
 
-:: Detect mods first
-set "foldername="
-if exist "!src!\zm_mod.ff" (
-    set "is_mod=1"
-    set "mapname=zm_mod"
-    call :ReadFolderName "!src!\workshop.json" foldername
-) else (
-    for %%F in ("!src!\*_core_mod.ff") do (
+:: ============================================================
+::  JSON MODE
+:: ============================================================
+if exist "!json!" (
+    echo   JSON detected, using metadata...
+
+    call :ReadJsonValue "!json!" Type type_value
+    call :ReadJsonValue "!json!" PublisherID publisher_id
+    call :ReadJsonValue "!json!" FolderName folder_name
+
+    if /i "!type_value!"=="mod" (
         set "is_mod=1"
-        set "mapname=%%~nF"
-        call :ReadFolderName "!src!\workshop.json" foldername
-        goto :found_mod
-    )
-)
-:found_mod
 
-:: If no mod found, check for usermaps
-if !is_mod! equ 0 (
-    for %%F in ("!src!\cp_*.ff" "!src!\mp_*.ff" "!src!\zm_*.ff") do (
-        set "mapname=%%~nF"
-        goto :found_map
-    )
-)
-:found_map
+        if not defined publisher_id (
+            echo   [ERROR] Missing PublisherID in JSON, skipping.
+            endlocal & goto :eof
+        )
 
-if not defined mapname (
-    echo   No cp_*.ff, mp_*.ff, zm_*.ff or *_core_mod.ff found, skipping.
-    endlocal
-    goto :eof
-)
-
-:: Determine target folder
-if !is_mod! equ 1 (
-    :: For mods, use FolderName from workshop.json if available, otherwise fallback
-    if defined foldername (
-        set "target=%mods%\!foldername!"
+        set "target=%mods%\!publisher_id!"
     ) else (
-        set "target=%mods%\!mapname!_!shortname!"
+        if /i "!type_value!"=="map" (
+            set "is_mod=0"
+
+            if not defined folder_name (
+                echo   [ERROR] Missing FolderName in JSON, skipping.
+                endlocal & goto :eof
+            )
+
+            set "target=%usermaps%\!folder_name!"
+        ) else (
+            echo   [ERROR] Unknown Type "!type_value!" in JSON, skipping.
+            endlocal & goto :eof
+        )
     )
+
     set "link_target=!target!\zone"
 ) else (
-    :: For usermaps, create folder named after the map, then symlink 'zone' inside
-    set "target=%usermaps%\!mapname!"
+
+    :: ============================================================
+    ::  FALLBACK MODE
+    :: ============================================================
+    echo   No JSON found, using fallback detection...
+
+    :: Detect mod or map
+    set "is_mod=0"
+    set "mapname="
+
+    :: Detect mods first
+    if exist "!src!\zm_mod.ff" (
+        set "is_mod=1"
+        set "mapname=zm_mod"
+    ) else (
+        for %%F in ("!src!\*_core_mod.ff") do (
+            set "is_mod=1"
+            set "mapname=%%~nF"
+        )
+    )
+
+    :: If no mod found, check for usermaps
+    if "!is_mod!"=="0" (
+        for %%F in ("!src!\cp_*.ff" "!src!\mp_*.ff" "!src!\zm_*.ff") do (
+            set "mapname=%%~nF"
+        )
+    )
+
+    if not defined mapname (
+        echo   No cp_*.ff, mp_*.ff, zm_*.ff or *_core_mod.ff found, skipping.
+        endlocal
+        goto :eof
+    )
+
+    :: Determine target folder
+    if "!is_mod!"=="1" (
+        set "target=%mods%\!shortname!"
+    ) else (
+        :: For usermaps, create folder named after the map, then symlink 'zone' inside
+        set "target=%usermaps%\!mapname!"
+    )
+
     set "link_target=!target!\zone"
 )
 
@@ -132,37 +167,49 @@ if not exist "!target!" (
     md "!target!"
 )
 
-:: Create symbolic link
-echo   Linking "!shortname!" → "!link_target!"
+:: ============================================================
+::  TRY TO CREATE JUNCTION
+:: ============================================================
+echo   Attempting junction: "!link_target!"
 mklink /J "!link_target!" "!src!" >nul 2>&1
 if errorlevel 1 (
-    echo   [ERROR] Failed to create link.
-    endlocal
-    set /a total_failed+=1
-    goto :eof
+    echo   [ERROR] Junction failed - copying instead...
+
+    xcopy "!src!" "!link_target!\" /E /I /Q /Y >nul
+    if errorlevel 1 (
+        echo   [ERROR] Copy failed.
+        endlocal
+        set /a total_failed+=1
+        goto :eof
+    )
+    echo   [OK] Copied folder.
 ) else (
-    echo   [OK] Linked successfully.
+    echo   [OK] Junction created.
 )
 
 :: Increment counters
-if !is_mod! equ 1 (
+if "!is_mod!"=="1" (
     endlocal & set /a total_mods+=1
 ) else (
     endlocal & set /a total_maps+=1
 )
 goto :eof
 
-:: Subroutine to read FolderName from workshop.json
-:ReadFolderName
+
+:: ============================================================
+::  JSON Value Reader
+:: ============================================================
+:ReadJsonValue
 setlocal enabledelayedexpansion
 set "json_file=%~1"
+set "json_key=%~2"
 set "result="
 
 if exist "%json_file%" (
-    for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { $json = Get-Content '%json_file%' -Raw | ConvertFrom-Json; Write-Output $json.FolderName } catch { }"`) do (
+    for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Content '%json_file%' -Raw | ConvertFrom-Json).%json_key% } catch { }"`) do (
         set "result=%%A"
     )
 )
 
-endlocal & set "%~2=%result%"
+endlocal & set "%~3=%result%"
 goto :eof
